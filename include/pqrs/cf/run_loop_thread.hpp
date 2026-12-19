@@ -12,11 +12,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <pqrs/cf/cf_ptr.hpp>
-#include <pqrs/gsl.hpp>
-#include <pqrs/thread_wait.hpp>
 #include <thread>
 #include <utility>
 
@@ -32,11 +29,6 @@ public:
   enum class failure_policy {
     abort,
     exit,
-  };
-
-  class extra {
-  public:
-#include "run_loop_thread/extra/shared_run_loop_thread.hpp"
   };
 
   run_loop_thread(const run_loop_thread&) = delete;

@@ -2,7 +2,10 @@
 #include <atomic>
 #include <boost/ut.hpp>
 #include <list>
+#include <memory>
 #include <pqrs/cf/run_loop_thread.hpp>
+#include <pqrs/gsl.hpp>
+#include <pqrs/thread_wait.hpp>
 #include <thread>
 #include <vector>
 
@@ -345,49 +348,5 @@ int main() {
 
     run_loop_thread->terminate();
     run_loop_thread->wake();
-  };
-
-  "shared_run_loop_thread"_test = [] {
-    expect(!pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread());
-
-    pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread();
-
-    int __block count = 0;
-
-    pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread()->enqueue(^{
-      ++count;
-    });
-
-    pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
-
-    expect(count == 1_i);
-    expect(!pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread());
-
-    pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread();
-    expect(pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread());
-    pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
-
-    std::atomic<bool> inside_wrapper{false};
-    std::atomic<bool> block_was_inside_wrapper{false};
-
-    pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread(
-        pqrs::cf::run_loop_thread::failure_policy::abort,
-        [&](const std::function<void()>& function) {
-          inside_wrapper = true;
-          function();
-          inside_wrapper = false;
-        });
-
-    auto inside_wrapper_ptr = &inside_wrapper;
-    auto block_was_inside_wrapper_ptr = &block_was_inside_wrapper;
-    pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread()->enqueue(^{
-      block_was_inside_wrapper_ptr->store(inside_wrapper_ptr->load());
-    });
-
-    pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
-
-    expect(block_was_inside_wrapper.load());
-    expect(!inside_wrapper.load());
-    expect(!pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread());
   };
 }
