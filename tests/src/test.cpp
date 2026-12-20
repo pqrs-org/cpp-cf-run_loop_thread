@@ -1,17 +1,51 @@
 #include "TestAutoreleasePool.h"
 #include <atomic>
 #include <boost/ut.hpp>
+#include <chrono>
+#include <cstring>
+#include <exception>
 #include <list>
 #include <memory>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/thread_wait.hpp>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
+
+extern char** environ;
 
 namespace {
 using namespace boost::ut;
 using namespace boost::ut::literals;
+
+bool expect_abort(const char* program, const char* scenario) {
+  pid_t pid = 0;
+  char* const arguments[] = {
+      const_cast<char*>(program),
+      const_cast<char*>(scenario),
+      nullptr,
+  };
+
+  if (posix_spawn(&pid, program, nullptr, nullptr, arguments, environ) != 0) {
+    return false;
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  int status = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (waitpid(pid, &status, WNOHANG) == pid) {
+      return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  kill(pid, SIGKILL);
+  waitpid(pid, &status, 0);
+  return false;
+}
 
 class run_loop_thread_test final {
 public:
@@ -83,7 +117,24 @@ private:
 };
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+  if (argc == 2) {
+    // A thrown std::system_error from self-join must not count as the
+    // deliberate contract failure tested below.
+    std::set_terminate([] {
+      std::_Exit(77);
+    });
+
+    if (std::strcmp(argv[1], "self-terminate") == 0) {
+      auto thread = std::make_shared<pqrs::cf::run_loop_thread>();
+      thread->enqueue(^{
+        thread->terminate();
+      });
+      std::this_thread::sleep_for(std::chrono::seconds(5));
+      std::_Exit(78);
+    }
+  }
+
   "loop_thread"_test = [] {
     run_loop_thread_test();
   };
@@ -116,23 +167,20 @@ int main() {
     std::cout << std::endl;
   };
 
-  "call methods after terminate"_test = [] {
+  "queued blocks complete before terminate"_test = [] {
     auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>();
     int __block count = 0;
 
-    run_loop_thread->enqueue(^{
-      ++count;
-    });
+    for (int i = 0; i < 100; ++i) {
+      run_loop_thread->enqueue(^{
+        ++count;
+      });
+    }
 
     run_loop_thread->terminate();
 
-    expect(count == 1_i);
-
+    expect(count == 100_i);
     run_loop_thread->wake();
-
-    run_loop_thread->enqueue(^{
-      std::cout << "never reached" << std::endl;
-    });
   };
 
   "add_source and remove_source"_test = [] {
@@ -328,6 +376,20 @@ int main() {
     run_loop_thread->terminate();
 
     expect(count == total_count);
+  };
+
+  "terminate from its run loop aborts"_test = [program = argv[0]] {
+    expect(expect_abort(program, "self-terminate"));
+  };
+
+  "enqueue after terminate is ignored"_test = [] {
+    auto thread = std::make_shared<pqrs::cf::run_loop_thread>();
+    int __block count = 0;
+    thread->terminate();
+    thread->enqueue(^{
+      ++count;
+    });
+    expect(count == 0_i);
   };
 
   "concurrent terminate"_test = [] {
